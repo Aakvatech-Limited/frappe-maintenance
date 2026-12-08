@@ -45,7 +45,7 @@ class RouterContracts(unittest.TestCase):
 
     def test_merged_pr_jobs_never_check_out_pr_code(self):
         for name, job in ROUTER['jobs'].items():
-            if 'workflow_run' not in job['if']:
+            if "github.event_name == 'push'" not in job['if']:
                 continue
             with self.subTest(job=name):
                 text = (ROOT / job['uses'].split('/', 2)[2].split('@')[0]).read_text()
@@ -75,7 +75,7 @@ class OnboardingCampaign(unittest.TestCase):
         files = json.loads((ROOT / 'configs/onboard-central-ci.json').read_text())['files']
         created = [item['target'] for item in files if item.get('mode') != 'delete']
         deleted = {item['target'] for item in files if item.get('mode') == 'delete'}
-        self.assertEqual(created, ['.github/workflows/aakvatech-ci.yml', '.github/workflows/pr-label-signal.yml'])
+        self.assertEqual(created, ['.github/workflows/aakvatech-ci.yml'])
         managed = {item['target'] for item in json.loads((ROOT / 'configs/app-config-files.json').read_text())['files']}
         old_callers = {f'.github/workflows/{path.name}' for path in (ROOT / 'templates/workflows').glob('*.yml')
                        if path.name not in {'aakvatech-ci.yml', 'pr-label-signal.yml'}}

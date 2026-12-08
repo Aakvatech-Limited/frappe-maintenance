@@ -13,6 +13,10 @@ on:
         description: Checks only. Check only changes after this commit.
         type: string
         default: ""
+      pr-number:
+        description: Manual backport only. Merged pull request to backport.
+        type: string
+        default: ""
 
 jobs:
   # Required checks. Never skip them on pull_request: GitHub counts a skipped job as passed.
@@ -54,15 +58,17 @@ jobs:
 
   # Merged PR automation. These jobs check out base branches only, never PR code.
   backport:
-    if: github.event_name == 'push' || github.event_name == 'workflow_run'
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.task == 'backport')
     permissions:
       actions: write
       contents: write
       pull-requests: write
     uses: Aakvatech-Limited/frappe-maintenance/.github/workflows/backport-reusable.yml@main
+    with:
+      pr-number: ${{ inputs.pr-number }}
 
   tag-and-promote:
-    if: github.event_name == 'push' || github.event_name == 'workflow_run'
+    if: github.event_name == 'push'
     permissions:
       actions: write
       contents: write

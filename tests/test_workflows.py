@@ -62,9 +62,10 @@ class WorkflowContracts(unittest.TestCase):
         for name, events in expected.items():
             caller = read_yaml(ROOT / f'templates/workflows/{name}.yml')
             self.assertEqual(set(caller['on']), events)
+        self.assertNotIn('pull_request_target', read_yaml(ROOT / 'templates/workflows/aakvatech-ci.yml')['on'])
         signal = read_yaml(ROOT / 'templates/workflows/pr-label-signal.yml')
         self.assertEqual(signal['on']['pull_request']['types'], ['labeled'])
-        for name in ['backport', 'tag-and-promote-from-pr-label', 'aakvatech-ci']:
+        for name in ['backport', 'tag-and-promote-from-pr-label']:
             caller = read_yaml(ROOT / f'templates/workflows/{name}.yml')
             self.assertNotIn('pull_request_target', caller['on'])
             self.assertEqual(caller['on']['workflow_run']['workflows'], [signal['name']])

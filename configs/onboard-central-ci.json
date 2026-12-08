@@ -16,11 +16,6 @@
       "mode": "create_or_update"
     },
     {
-      "source": "templates/workflows/pr-label-signal.yml",
-      "target": ".github/workflows/pr-label-signal.yml",
-      "mode": "create_or_update"
-    },
-    {
       "target": ".github/workflows/backport.yml",
       "mode": "delete"
     },

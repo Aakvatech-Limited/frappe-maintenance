@@ -54,11 +54,12 @@ Apps in `configs/central-ci-apps.json` keep one file: `.github/workflows/aakvate
 | Event | Jobs |
 | --- | --- |
 | `pull_request`, or manual run with task `checks` | semantic-commits, pre-commit, semgrep, no-raw-sql, linter |
-| `push` to a version, develop, main or master branch (a merge), or `workflow_run` of `pr-label-signal.yml` (a label added after the merge) | backport, tag-and-promote |
+| `push` to a version, develop, main or master branch (a merge) | backport, tag-and-promote |
+| Manual run with task `backport` and `pr-number` (a label added after the merge) | backport |
 | `workflow_run` of a `pull_request` run | label-failed-prs |
 | Manual run with task `compliance` or `modernize` | compliance, modernize |
 
-GitHub blocks `pull_request_target` on public repositories since 2 December 2026, so no workflow uses it. A merge starts backport and tag-and-promote through `push`; both find the merged PR from the merge commit through the API. A `backport-to-*` or `promote/*` label added after the merge starts `pr-label-signal.yml` (`pull_request`, read-only for forks), and its `workflow_run` starts them with write access. The signal runs from the PR's merge commit, so it works only for PRs merged after the app has `pr-label-signal.yml`; for older PRs run Backport manually with the PR number.
+GitHub blocks `pull_request_target` on public repositories since 2 December 2026, so no workflow uses it. A merge starts backport and tag-and-promote through `push`; both find the merged PR from the merge commit through the API. A `backport-to-*` or `promote/*` label added after the merge starts `pr-label-signal.yml` (`pull_request`, read-only for forks), and its `workflow_run` starts them with write access. The signal runs from the PR's merge commit, so it works only for PRs merged after the app has `pr-label-signal.yml`; for older PRs run Backport manually with the PR number. Apps on central CI keep only `aakvatech-ci.yml`, so they have no signal: after adding a label to a merged PR, run Aakvatech CI manually with task `backport` and the PR number.
 
 To add or change a check or workflow, change `router.yml` or a reusable workflow in a PR, get a review and merge it to `main`. Apps use it on their next event; no app PR is needed.
 
