@@ -2,10 +2,16 @@ name: Tag and promote from PR label
 
 
 on:
-  pull_request_target:
-    types:
-      - closed
-      - labeled
+  push:
+    branches: ["version-**"]
+  workflow_run:
+    workflows: [PR label signal]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Merged backport pull request to release
+        required: true
 
 permissions:
   actions: write
@@ -18,3 +24,4 @@ jobs:
     uses: Aakvatech-Limited/frappe-maintenance/.github/workflows/tag-and-promote-from-pr-label-reusable.yml@main
     with:
       maintenance-ref: main
+      pr-number: ${{ inputs.pr-number }}

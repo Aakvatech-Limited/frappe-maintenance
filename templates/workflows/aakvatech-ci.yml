@@ -3,8 +3,12 @@ name: Aakvatech CI
 
 on:
   pull_request:
-  pull_request_target:
-    types: [closed, labeled]
+  # Merged PR automation. GitHub blocks pull_request_target on public repositories since 2 Dec 2026.
+  push:
+    branches: [develop, main, master, "version-**"]
+  workflow_run:
+    workflows: [PR label signal]
+    types: [completed]
   workflow_dispatch:
     inputs:
       task:

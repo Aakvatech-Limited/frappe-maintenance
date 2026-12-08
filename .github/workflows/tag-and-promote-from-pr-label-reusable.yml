@@ -7,6 +7,10 @@ on:
         description: frappe-maintenance ref for the required-check scripts; match the caller workflow ref.
         type: string
         default: main
+      pr-number:
+        description: Merged pull request to release. Found from the push or workflow_run event when empty.
+        type: string
+        default: ""
 
 permissions:
   actions: write
@@ -20,24 +24,42 @@ concurrency:
 
 jobs:
   tag-and-promote:
-    if: >
-      github.event.pull_request.merged == true &&
-      (
-        github.event.action == 'closed' ||
-        (
-          github.event.action == 'labeled' &&
-          startsWith(github.event.label.name, 'promote/')
-        )
-      )
     runs-on: ubuntu-latest
 
     steps:
-      - name: Confirm reviewed backport target
-        id: target
+      # GitHub blocks pull_request_target on public repositories since 2 Dec 2026, so the PR comes from the API.
+      - name: Find merged pull request
+        id: source
         uses: actions/github-script@v8
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
         with:
           script: |
-            const pullRequest = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const run = context.payload.workflow_run;
+            if (run && run.conclusion !== 'success') return core.info('The label signal run did not succeed.');
+            let number = Number(process.env.PR_NUMBER || 0);
+            if (!number && (run || context.eventName === 'push')) {
+              const sha = run ? run.head_sha : context.sha;
+              const { data: pulls } = await github.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: sha });
+              number = pulls.find(p => p.merged_at && (run ? p.head.sha === sha : p.merge_commit_sha === sha))?.number || 0;
+            }
+            if (!number) return core.info('No merged pull request for this event.');
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            const labels = pr.labels.map(l => l.name);
+            if (!pr.merged_at) return core.info('PR #' + number + ' is not merged.');
+            core.setOutput('number', String(number));
+
+
+      - name: Confirm reviewed backport target
+        id: target
+        if: steps.source.outputs.number
+        uses: actions/github-script@v8
+        env:
+          PR_NUMBER: ${{ steps.source.outputs.number }}
+        with:
+          script: |
+            const { data: pullRequest } = await github.rest.pulls.get({ ...context.repo, pull_number: Number(process.env.PR_NUMBER) });
             const targetBranch = pullRequest.base.ref;
             const expectedLabel = "promote/" + targetBranch;
             const labels = pullRequest.labels.map(({ name }) => name);
@@ -103,7 +125,7 @@ jobs:
         if: steps.target.outputs.should_release == 'true'
         id: existing
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.source.outputs.number }}
           TARGET_BRANCH: ${{ steps.target.outputs.target_branch }}
         shell: bash
         run: |
@@ -255,7 +277,7 @@ jobs:
           steps.existing.outputs.existing == 'false'
         id: release_commit
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ steps.source.outputs.number }}
           TARGET_BRANCH: ${{ steps.target.outputs.target_branch }}
           CHECK_BRANCH: release/bump-${{ steps.release.outputs.tag }}
           VERSION: ${{ steps.release.outputs.version }}
@@ -444,6 +466,7 @@ jobs:
         env:
           TAG_NAME: ${{ steps.release.outputs.tag }}
           TARGET_BRANCH: ${{ steps.target.outputs.target_branch }}
+          PR_NUMBER: ${{ steps.source.outputs.number }}
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -451,7 +474,7 @@ jobs:
             await github.rest.issues.createComment({
               owner,
               repo,
-              issue_number: context.payload.pull_request.number,
+              issue_number: Number(process.env.PR_NUMBER),
               body: [
                 "## Release created",
                 "",

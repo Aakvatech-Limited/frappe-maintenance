@@ -54,7 +54,7 @@ jobs:
 
   # Merged PR automation. These jobs check out base branches only, never PR code.
   backport:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'push' || github.event_name == 'workflow_run'
     permissions:
       actions: write
       contents: write
@@ -62,7 +62,7 @@ jobs:
     uses: Aakvatech-Limited/frappe-maintenance/.github/workflows/backport-reusable.yml@main
 
   tag-and-promote:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'push' || github.event_name == 'workflow_run'
     permissions:
       actions: write
       contents: write

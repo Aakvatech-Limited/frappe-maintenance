@@ -2,8 +2,16 @@ name: Backport
 
 
 on:
-  pull_request_target:
-    types: [closed, labeled]
+  push:
+    branches: [develop, main, master, "version-**"]
+  workflow_run:
+    workflows: [PR label signal]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Merged pull request to backport
+        required: true
 
 permissions:
   actions: write
@@ -15,3 +23,4 @@ jobs:
     uses: Aakvatech-Limited/frappe-maintenance/.github/workflows/backport-reusable.yml@main
     with:
       maintenance-ref: main
+      pr-number: ${{ inputs.pr-number }}
