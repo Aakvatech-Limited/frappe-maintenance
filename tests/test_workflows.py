@@ -47,8 +47,9 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_trigger_contracts(self):
         expected = {
-            'backport': {'pull_request_target'},
-            'tag-and-promote-from-pr-label': {'pull_request_target'},
+            'backport': {'push', 'workflow_run', 'workflow_dispatch'},
+            'tag-and-promote-from-pr-label': {'push', 'workflow_run', 'workflow_dispatch'},
+            'pr-label-signal': {'pull_request'},
             'label-failed-prs': {'workflow_run', 'workflow_dispatch'},
             'linter': {'pull_request', 'workflow_dispatch'},
             'semgrep': {'pull_request', 'workflow_dispatch'},
@@ -61,9 +62,13 @@ class WorkflowContracts(unittest.TestCase):
         for name, events in expected.items():
             caller = read_yaml(ROOT / f'templates/workflows/{name}.yml')
             self.assertEqual(set(caller['on']), events)
+        self.assertNotIn('pull_request_target', read_yaml(ROOT / 'templates/workflows/aakvatech-ci.yml')['on'])
+        signal = read_yaml(ROOT / 'templates/workflows/pr-label-signal.yml')
+        self.assertEqual(signal['on']['pull_request']['types'], ['labeled'])
         for name in ['backport', 'tag-and-promote-from-pr-label']:
             caller = read_yaml(ROOT / f'templates/workflows/{name}.yml')
-            self.assertEqual(caller['on']['pull_request_target']['types'], ['closed', 'labeled'])
+            self.assertNotIn('pull_request_target', caller['on'])
+            self.assertEqual(caller['on']['workflow_run']['workflows'], [signal['name']])
         labels = read_yaml(ROOT / 'templates/workflows/label-failed-prs.yml')
         self.assertEqual(labels['on']['workflow_run']['workflows'], ['*', '!Label Failed Pull Requests'])
 
@@ -135,7 +140,8 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_release_branch_guard(self):
         workflow = read_yaml(ROOT / '.github/workflows/tag-and-promote-from-pr-label-reusable.yml')
-        script = workflow['jobs']['tag-and-promote']['steps'][0]['with']['script']
+        steps = workflow['jobs']['tag-and-promote']['steps']
+        script = next(step for step in steps if step.get('id') == 'target')['with']['script']
         cases = [
             ('main', ['promote/main'], '[Backport main] fix: example', True, None),
             ('main', [], 'fix: example', False, 'false'),
@@ -146,7 +152,8 @@ class WorkflowContracts(unittest.TestCase):
         for branch, labels, title, failure, release in cases:
             with self.subTest(branch=branch, labels=labels, title=title):
                 payload = {'base': {'ref': branch}, 'labels': [{'name': label} for label in labels], 'title': title}
-                harness = ('const context = {payload: {pull_request: ' + json.dumps(payload) + '}};\n'
+                harness = ('const context = {repo: {owner: "o", repo: "r"}};\n'
+                           'const github = {rest: {pulls: {get: async () => ({data: ' + json.dumps(payload) + '})}}};\n'
                            'const result = {failed: false, outputs: {}};\n'
                            'const core = {info: () => {}, setFailed: () => {result.failed = true;}, '
                            'setOutput: (k,v) => {result.outputs[k] = v;}};\n'

@@ -1,0 +1,23 @@
+name: Reusable PR label signal
+
+# A pull_request run from a fork has a read-only token. This run only signals that a backport or
+# promotion label was added to a merged PR; the Backport and Tag and promote callers then run
+# with write access through workflow_run.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  signal:
+    if: >
+      github.event.pull_request.merged == true && (
+        startsWith(github.event.label.name, 'backport-to-')
+        || startsWith(github.event.label.name, 'promote/')
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'echo "Label $LABEL added to merged PR #$PR_NUMBER"'
+        env:
+          LABEL: ${{ github.event.label.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}

@@ -54,9 +54,12 @@ Apps in `configs/central-ci-apps.json` keep one file: `.github/workflows/aakvate
 | Event | Jobs |
 | --- | --- |
 | `pull_request`, or manual run with task `checks` | semantic-commits, pre-commit, semgrep, no-raw-sql, linter |
-| `pull_request_target` (closed, labeled) | backport, tag-and-promote |
+| `push` to a version, develop, main or master branch (a merge) | backport, tag-and-promote |
+| Manual run with task `backport` and `pr-number` (a label added after the merge) | backport |
 | `workflow_run` of a `pull_request` run | label-failed-prs |
 | Manual run with task `compliance` or `modernize` | compliance, modernize |
+
+GitHub blocks `pull_request_target` on public repositories since 2 December 2026, so no workflow uses it. A merge starts backport and tag-and-promote through `push`; both find the merged PR from the merge commit through the API. A `backport-to-*` or `promote/*` label added after the merge starts `pr-label-signal.yml` (`pull_request`, read-only for forks), and its `workflow_run` starts them with write access. The signal runs from the PR's merge commit, so it works only for PRs merged after the app has `pr-label-signal.yml`; for older PRs run Backport manually with the PR number. Apps on central CI keep only `aakvatech-ci.yml`, so they have no signal: after adding a label to a merged PR, run Aakvatech CI manually with task `backport` and the PR number.
 
 To add or change a check or workflow, change `router.yml` or a reusable workflow in a PR, get a review and merge it to `main`. Apps use it on their next event; no app PR is needed.
 
@@ -79,8 +82,9 @@ All ten templates in `templates/workflows/` are callers. The implementations liv
 | `pre-commit.yml` | `pre-commit-reusable.yml` | PR / manual |
 | `no-raw-sql.yml` | `no-raw-sql-reusable.yml` | PR / push / manual |
 | `semantic-commits.yml` | `semantic-commits-reusable.yml` | PR |
-| `backport.yml` | `backport-reusable.yml` | PR closed / labeled |
-| `tag-and-promote-from-pr-label.yml` | `tag-and-promote-from-pr-label-reusable.yml` | PR closed / labeled |
+| `backport.yml` | `backport-reusable.yml` | Merge (push) / label signal / manual |
+| `tag-and-promote-from-pr-label.yml` | `tag-and-promote-from-pr-label-reusable.yml` | Merge (push) / label signal / manual |
+| `pr-label-signal.yml` | `pr-label-signal-reusable.yml` | PR labeled |
 | `label-failed-prs.yml` | `label-failed-prs-reusable.yml` | Workflow completed / manual |
 | `custom-app-compliance.yml` | `custom-app-compliance-reusable.yml` | Manual |
 | `modernize-frappe.yml` | `modernize-frappe-reusable.yml` | Manual |

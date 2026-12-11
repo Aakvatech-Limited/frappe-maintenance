@@ -43,9 +43,9 @@ class RouterContracts(unittest.TestCase):
                 with self.subTest(job=name, scope=scope):
                     self.assertEqual(job['permissions'][scope], level)
 
-    def test_pull_request_target_jobs_never_check_out_pr_code(self):
+    def test_merged_pr_jobs_never_check_out_pr_code(self):
         for name, job in ROUTER['jobs'].items():
-            if 'pull_request_target' not in job['if']:
+            if "github.event_name == 'push'" not in job['if']:
                 continue
             with self.subTest(job=name):
                 text = (ROOT / job['uses'].split('/', 2)[2].split('@')[0]).read_text()
@@ -58,7 +58,7 @@ class RouterContracts(unittest.TestCase):
 
     def test_trigger_does_not_listen_to_itself(self):
         # GitHub rejects the whole file with "cannot listen to itself".
-        self.assertNotIn('workflow_run', TRIGGER['on'])
+        self.assertNotIn(TRIGGER['name'], TRIGGER['on'].get('workflow_run', {}).get('workflows', []))
 
     def test_failure_label_runs_after_every_required_check(self):
         job = ROUTER['jobs']['label-failed-prs']
@@ -78,7 +78,7 @@ class OnboardingCampaign(unittest.TestCase):
         self.assertEqual(created, ['.github/workflows/aakvatech-ci.yml'])
         managed = {item['target'] for item in json.loads((ROOT / 'configs/app-config-files.json').read_text())['files']}
         old_callers = {f'.github/workflows/{path.name}' for path in (ROOT / 'templates/workflows').glob('*.yml')
-                       if path.name != 'aakvatech-ci.yml'}
+                       if path.name not in {'aakvatech-ci.yml', 'pr-label-signal.yml'}}
         self.assertLessEqual(managed | old_callers, deleted)
 
 

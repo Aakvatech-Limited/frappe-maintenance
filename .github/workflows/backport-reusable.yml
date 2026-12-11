@@ -7,6 +7,10 @@ on:
         description: frappe-maintenance ref for the required-check scripts; match the caller workflow ref.
         type: string
         default: main
+      pr-number:
+        description: Merged pull request to backport. Found from the push or workflow_run event when empty.
+        type: string
+        default: ""
 
 permissions:
   actions: write
@@ -16,20 +20,35 @@ permissions:
 jobs:
   backport:
     name: Backport PR
-    if: >
-      github.event.pull_request.merged == true
-      && contains(join(github.event.pull_request.labels.*.name, ','), 'backport-to-')
-      && (
-        github.event.action == 'closed'
-        || (
-          github.event.action == 'labeled'
-          && startsWith(github.event.label.name, 'backport-to-')
-        )
-      )
     runs-on: ubuntu-latest
 
     steps:
+      # GitHub blocks pull_request_target on public repositories since 2 Dec 2026, so the PR comes from the API.
+      - name: Find merged pull request
+        id: source
+        uses: actions/github-script@v7
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const run = context.payload.workflow_run;
+            if (run && run.conclusion !== 'success') return core.info('The label signal run did not succeed.');
+            let number = Number(process.env.PR_NUMBER || 0);
+            if (!number && (run || context.eventName === 'push')) {
+              const sha = run ? run.head_sha : context.sha;
+              const { data: pulls } = await github.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: sha });
+              number = pulls.find(p => p.merged_at && (run ? p.head.sha === sha : p.merge_commit_sha === sha))?.number || 0;
+            }
+            if (!number) return core.info('No merged pull request for this event.');
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            const labels = pr.labels.map(l => l.name);
+            if (!pr.merged_at || !labels.some(l => l.startsWith('backport-to-'))) return core.info('PR #' + number + ' is not merged or has no backport-to-* label.');
+            core.setOutput('number', String(number));
+            core.setOutput('auto_merge', String(labels.includes('backport-auto-merge')));
+
       - name: Checkout repository
+        if: steps.source.outputs.number
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -37,9 +56,11 @@ jobs:
 
       - name: Create backport PR(s)
         id: backport_action
+        if: steps.source.outputs.number
         uses: korthout/backport-action@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          source_pr_number: ${{ steps.source.outputs.number }}
           label_pattern: "^backport-to-(.+)$"
           merge_commits: "skip"
           pull_title: "[Backport ${target_branch}] ${pull_title}"
@@ -52,21 +73,22 @@ jobs:
           copy_requested_reviewers: true
           copy_assignees: true
           copy_labels_pattern: "^(?!backport-to-)"
-          auto_merge_enabled: ${{ contains(join(github.event.pull_request.labels.*.name, ','), 'backport-auto-merge') }}
+          auto_merge_enabled: ${{ steps.source.outputs.auto_merge == 'true' }}
 
       - name: Record target outcomes
-        if: ${{ always() }}
+        if: ${{ always() && steps.source.outputs.number != '' }}
         uses: actions/github-script@v7
         id: report
         env:
           TARGET_RESULTS: ${{ steps.backport_action.outputs.was_successful_by_target }}
           CREATED_PULL_NUMBERS: ${{ steps.backport_action.outputs.created_pull_numbers }}
           ACTION_OUTCOME: ${{ steps.backport_action.outcome }}
+          PR_NUMBER: ${{ steps.source.outputs.number }}
         with:
           script: |
             const fs = require('fs');
             const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
+            const { data: pr } = await github.rest.pulls.get({owner, repo, pull_number: Number(process.env.PR_NUMBER)});
             const targets = [...new Set(pr.labels.map(l => l.name).filter(n => /^backport-to-.+$/.test(n)).map(n => n.substring(12)))];
             const results = new Map();
             for (const m of (process.env.TARGET_RESULTS || '').matchAll(/(backport-to-[^\s,;=]+)=(true|false)/g)) {
