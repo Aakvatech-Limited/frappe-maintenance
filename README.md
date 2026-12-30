@@ -169,6 +169,8 @@ The workflow has an optional `repository` input:
 - Enter one exact repository name, for example `av_tools`, to process only that repository.
 - Repository include/exclude rules in the selected configuration still apply. Selecting a repository does not bypass campaign eligibility rules.
 - An unknown repository name fails fast instead of silently falling back to all repositories.
+- An omitted, empty, or null repository or branch exclusion regex excludes nothing. A non-empty exclusion regex still takes precedence over inclusion (including the default branch).
+- Dry and live runs print per-repository branch counts and a campaign total, also written to the GitHub Actions job summary: discovered candidates, filtered branches, branches skipped by required paths, eligible, processed, and branches with or without file changes. If no branch is eligible, the run emits a warning without changing its successful exit status. Dry-run file changes are proposed changes, not created PRs.
 
 The same behavior is available from the CLI:
 

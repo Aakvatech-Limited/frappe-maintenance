@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 
@@ -130,7 +131,7 @@ def branch_matches_config(branch, default_branch, cfg):
     """Include the default branch when requested, but always honor exclusions."""
     is_default = cfg.get("include_default_branch", False) and branch == default_branch
     included = is_default or re.search(cfg.get("branch_include_regex", ".*"), branch)
-    excluded = re.search(cfg.get("branch_exclude_regex", r"$^"), branch)
+    excluded = re.search(cfg.get("branch_exclude_regex") or r"$^", branch)
     return bool(included and not excluded)
 
 
@@ -259,6 +260,39 @@ def ensure_pr(full_repo, repo_name, base_branch, work_branch, cfg, dry_run):
     print(f"    PR created: {url}")
 
 
+BRANCH_COUNTS = (
+    ("discovered", "Branches discovered"),
+    ("filtered", "Branches excluded by filters"),
+    ("path_skipped", "Branches skipped by required paths"),
+    ("eligible", "Branches eligible"),
+    ("processed", "Branches processed"),
+    ("changed", "Branches with file changes"),
+    ("unchanged", "Branches without file changes"),
+)
+
+
+def branch_summary(counts):
+    return "\n".join(f"{label}: {counts[key]}" for key, label in BRANCH_COUNTS)
+
+
+def report_campaign_summary(counts, dry_run):
+    mode = "dry run" if dry_run else "live run"
+    summary = f"Branch processing summary ({mode})\n{branch_summary(counts)}"
+    if not counts["eligible"]:
+        warning = "No eligible branches found; check repository/branch filters and required paths."
+        print(f"::warning::{warning}")
+        summary += f"\nWARNING: {warning}"
+    print(summary)
+    if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(f"## Branch processing summary ({mode})\n\n")
+            handle.write("| Metric | Count |\n| --- | ---: |\n")
+            for key, label in BRANCH_COUNTS:
+                handle.write(f"| {label} | {counts[key]} |\n")
+            if not counts["eligible"]:
+                handle.write(f"\n**Warning:** {warning}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Create configuration-driven PRs across GitHub organization repositories")
     parser.add_argument("config", help="Path to JSON configuration")
@@ -277,7 +311,7 @@ def main():
     check_workflow_source(cfg)
     org = cfg["organization"]
     repo_include = re.compile(cfg.get("repository_include_regex", ".*"))
-    repo_exclude = re.compile(cfg.get("repository_exclude_regex", r"$^"))
+    repo_exclude = re.compile(cfg.get("repository_exclude_regex") or r"$^")
     default_branch_only = cfg.get("default_branch_only", False)
     required_paths = cfg.get("required_paths", [])
     required_mode = cfg.get("required_paths_mode", "at_least_one_each")
@@ -288,6 +322,7 @@ def main():
     else:
         print("No repository selected; processing all eligible repositories")
 
+    totals = Counter()
     for repo_info in repositories:
         repo = repo_info["name"]
         if not repo_include.search(repo) or repo_exclude.search(repo):
@@ -307,32 +342,42 @@ def main():
         else:
             branches = list_branches(full_repo)
 
+        counts = Counter(discovered=len(branches))
         for branch in branches:
             if not branch_matches_config(branch, repo_info.get("default_branch"), cfg):
+                counts["filtered"] += 1
                 continue
             paths = tree_paths(full_repo, branch)
             matched, details = path_requirements_match(paths, required_paths, required_mode)
             if not matched:
+                counts["path_skipped"] += 1
                 print(f"  skip {branch}: required path check failed ({details})")
                 continue
+            counts["eligible"] += 1
             work_branch = slug(f"{cfg['work_branch_prefix']}-{branch}")
             print(f"  {branch} -> {work_branch}")
 
             if args.dry_run:
-                changes = apply_files(full_repo, repo, branch, work_branch if branch_exists(full_repo, work_branch) else branch, cfg, True)
-                if changes:
-                    ensure_pr(full_repo, repo, branch, work_branch, cfg, True)
-                else:
-                    print("    no changes required")
-                continue
+                inspect_branch = work_branch if branch_exists(full_repo, work_branch) else branch
+            else:
+                if not branch_exists(full_repo, work_branch):
+                    create_branch(full_repo, work_branch, get_ref_sha(full_repo, branch))
+                inspect_branch = work_branch
 
-            if not branch_exists(full_repo, work_branch):
-                create_branch(full_repo, work_branch, get_ref_sha(full_repo, branch))
-            changes = apply_files(full_repo, repo, branch, work_branch, cfg, False)
+            changes = apply_files(full_repo, repo, branch, inspect_branch, cfg, args.dry_run)
             if changes:
-                ensure_pr(full_repo, repo, branch, work_branch, cfg, False)
+                ensure_pr(full_repo, repo, branch, work_branch, cfg, args.dry_run)
+                counts["changed"] += 1
             else:
                 print("    no changes required")
+                counts["unchanged"] += 1
+            counts["processed"] += 1
+
+        print(f"  Branch summary for {full_repo}:")
+        print(branch_summary(counts))
+        totals.update(counts)
+
+    report_campaign_summary(totals, args.dry_run)
     return 0
 
 
