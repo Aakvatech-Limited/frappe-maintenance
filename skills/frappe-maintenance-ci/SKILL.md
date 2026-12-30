@@ -51,7 +51,7 @@ A PR cannot merge until these pass (once the ruleset is applied): semantic commi
 1. Fix what the full checks will report in the app first: raw SQL calls, and files that fail `pre-commit run --all-files` with the central config. Merge these as normal PRs.
 2. Add the app to `configs/central-ci-apps.json` in a frappe-maintenance PR and merge it.
 3. Run **Mass PR Across Organization** with `config_path=configs/onboard-central-ci.json`, `repository=<app>`, `dry_run=true`. Read the log, then run with `dry_run=false`.
-4. Merge the PRs on each branch (default, `version-N`, `version-N-hotfix`). This is the only app PR the app ever needs for CI.
+4. Merge the rollout PRs on eligible `version-N-hotfix` branches. The campaign adds `backport-to-version-N` when the release branch exists; review and merge the resulting release-branch backport PRs. Verify the initial hotfix merge triggers backporting; if necessary run the new manual backport task with the merged PR number.
 5. Open a test PR in the app and note the exact check names. If they differ from `configs/required-checks.json`, fix that file first.
 6. If the token has Administration: write, run **Apply Required Check Rulesets** with `repository=<app>`, first with `dry_run=true`.
 7. Each developer runs the setup command above.

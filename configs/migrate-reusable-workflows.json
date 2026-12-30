@@ -63,10 +63,11 @@
   "commit_message": "chore: use central reusable workflows",
   "pr_title": "chore: use central reusable workflows",
   "pr_body": "Replaces copied workflow implementations with lightweight callers to frappe-maintenance@main. Event triggers and permissions remain local; routine implementation updates merged centrally apply without further app PRs. Review required check names after the first run.",
-  "include_default_branch": true,
-  "branch_include_regex": "^version-\\d+(?:-hotfix)?$",
+  "include_default_branch": false,
+  "branch_include_regex": "^version-\\d+-hotfix$",
   "required_workflow_source": {
     "repository": "Aakvatech-Limited/frappe-maintenance",
     "ref": "main"
-  }
+  },
+  "hotfix_first": true
 }

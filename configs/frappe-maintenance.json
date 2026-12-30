@@ -2,7 +2,7 @@
   "organization": "Aakvatech-Limited",
   "repository_include_regex": ".*",
   "repository_exclude_regex": "^frappe-maintenance$",
-  "branch_include_regex": "^(?:[Vv]ersion-(?:14|15|16)(?:-|$)|v(?:14|15|16)(?:-|$))",
+  "branch_include_regex": "^version-\\d+-hotfix$",
   "required_paths": [
     "*/hooks.py"
   ],
@@ -21,5 +21,7 @@
   "required_workflow_source": {
     "repository": "Aakvatech-Limited/frappe-maintenance",
     "ref": "main"
-  }
+  },
+  "hotfix_first": true,
+  "include_default_branch": false
 }

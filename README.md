@@ -124,7 +124,7 @@ Concurrency is defined only in the implementation. Caller and callee share `gith
 2. Release/backport behavior should be exercised on a controlled test repository before organization-wide use.
 3. Run **Mass PR Across Organization** with `configs/migrate-reusable-workflows.json`, `repository=av_tools`, `dry_run=true`. Then use `dry_run=false` to open the pilot migration PR.
 4. Merge the pilot callers and verify the app's Actions runs. The migration retains workflow and internal job names, but reusable calls add an outer job (`shared`), so required status-check contexts can change. Update required checks to the exact names shown on the pilot PR before expanding rollout.
-5. Run the same campaign for the remaining eligible apps. It targets each default branch plus `version-N` and `version-N-hotfix` branches. Review and merge those initial PRs.
+5. Run the same campaign for the remaining eligible apps. It targets only `version-N-hotfix` branches and adds `backport-to-version-N` when the release branch exists. Review and merge the hotfix PRs, then review and merge the generated backport PRs.
 
 The workflow campaign preflight blocks rollout if any referenced central workflow is missing on `main`. The older default-branch-only sync config remains available and now also distributes callers exclusively.
 
@@ -187,7 +187,9 @@ Omit `--repository` to process all eligible repositories.
   "organization": "Aakvatech-Limited",
   "repository_include_regex": ".*",
   "repository_exclude_regex": "^frappe-maintenance$",
-  "branch_include_regex": "^version-15",
+  "hotfix_first": true,
+  "include_default_branch": false,
+  "branch_include_regex": "^version-\\d+-hotfix$",
   "branch_exclude_regex": "",
   "required_paths": ["*/hooks.py"],
   "required_paths_mode": "exactly_one_each",
@@ -258,6 +260,16 @@ Dry runs print `delete <path>` without writing anything. Missing files print a s
 
 `include_default_branch: true` includes the repository default branch regardless of its name, in addition to branches matched by `branch_include_regex`. Exclusions always take precedence. `default_branch_only: true` still limits a campaign to the default branch.
 
+### Hotfix-first rollout policy
+
+Set `"hotfix_first": true` for versioned Frappe app campaigns. This restricts direct rollout PRs to exact `version-N-hotfix` branches, for any numeric version (including future versions), in addition to the normal include/exclude and required-path filters. Do not enable `default_branch_only` or `include_default_branch` with this policy. A branch exclusion regex may still exclude unsupported hotfix versions.
+
+The engine derives `backport-to-version-N` from the hotfix branch and only assigns it when the corresponding `version-N` branch exists in the repository. It creates a missing label without changing existing label metadata, assigns it when opening the PR, and repairs missing labels on existing open rollout PRs on rerun. A missing release branch is reported as a warning; the hotfix PR can still be created without a backport label. Dry runs report the proposed labels without creating or editing labels, branches or PRs.
+
+The standard versioned campaigns (`frappe-maintenance.json`, `migrate-backport-callers.json`, `migrate-reusable-workflows.json`, and `onboard-central-ci.json`) enable hotfix-first. Explicit default-branch-only and version-specific campaigns retain their existing targeting and label behavior. A repository without matching hotfix branches is not silently migrated through its default branch.
+
+A rollout PR must be reviewed and merged on the hotfix branch; its backport label then requests a separate release-branch PR, not an automatic merge. For initial workflow migrations, verify the new push-triggered Backport workflow runs on the hotfix merge, then review the generated release PR. If the merge trigger fails, use the updated workflow's manual backport entry point with the merged PR number. Verify release-branch CI and resolve any cherry-pick conflicts before merging. A hotfix rollout is not evidence that its release backport has completed.
+
 Workflow campaigns declare `required_workflow_source`; the engine checks that the central ref and referenced workflows exist before creating any application branches or PRs.
 
 ### Focused backport-caller migration (PR 3)
@@ -265,14 +277,15 @@ Workflow campaigns declare `required_workflow_source`; the engine checks that th
 For repositories still containing their own `.github/workflows/backport.yml`,
 use `configs/migrate-backport-callers.json` in **Mass PR Across Organization**.
 Unlike `configs/migrate-reusable-workflows.json`, this campaign changes **only**
-the Backport workflow and leaves every other CI workflow intact.
+the Backport workflow and PR label signal, leaving every other CI workflow intact.
 
 Start with `repository=av_tools`, `dry_run=true`; verify the resulting target
 branches and the `main` reusable workflow source. Repeat with
 `dry_run=false` to create reviewable PRs, then remove the repository selector
-for other eligible Frappe apps. The campaign includes default branches and
-`version-N` / `version-N-hotfix` branches. All app PRs must be reviewed and
-merged; running the campaign alone does not deploy its changes.
+for other eligible Frappe apps. The campaign includes only
+`version-N-hotfix` branches and labels each PR for its existing release branch.
+All hotfix and generated backport PRs must be reviewed and merged; running
+the campaign alone does not deploy its changes.
 
 **Before rollout:** merge the central commit containing backport attempt
 reporting to `main`, check repository Actions permission
@@ -282,7 +295,7 @@ contexts in a pilot. Backport reconciler setup remains centralized in
 
 ### Existing Frappe maintenance campaign
 
-`configs/frappe-maintenance.json` distributes `templates/modernize-frappe.yml` to eligible Frappe version branches as `.github/workflows/modernize-frappe.yml`.
+`configs/frappe-maintenance.json` distributes `templates/modernize-frappe.yml` to eligible Frappe hotfix branches as `.github/workflows/modernize-frappe.yml`.
 
 ## Frappe Packaging Modernization
 
