@@ -12,6 +12,9 @@ from collections import Counter
 from pathlib import Path
 
 
+HOTFIX_BRANCH = re.compile(r"^(version-\d+)-hotfix$")
+
+
 def run(cmd, check=True, capture=True):
     result = subprocess.run(cmd, text=True, capture_output=capture, check=False)
     if check and result.returncode != 0:
@@ -76,6 +79,11 @@ def load_config(path):
     if not isinstance(cfg.get("include_default_branch", False), bool):
         raise ValueError("include_default_branch must be a boolean")
 
+    if not isinstance(cfg.get("hotfix_first", False), bool):
+        raise ValueError("hotfix_first must be a boolean")
+    if cfg.get("hotfix_first") and (cfg.get("default_branch_only") or cfg.get("include_default_branch")):
+        raise ValueError("hotfix_first cannot be combined with default branch overrides")
+
     for item in cfg["files"]:
         mode = item.get("mode", "create_or_update")
         if mode not in {"create_only", "update_only", "create_or_update", "delete"}:
@@ -123,12 +131,15 @@ def select_repositories(repositories, repository=None):
 
 
 def list_branches(full_repo):
-    data = gh_json(["api", "--paginate", f"repos/{full_repo}/branches?per_page=100"]) or []
-    return [b["name"] for b in data]
+    # Extract names per page so paginated arrays are not concatenated as invalid JSON.
+    names = gh_text(["api", "--paginate", f"repos/{full_repo}/branches?per_page=100", "--jq", ".[].name"])
+    return names.splitlines()
 
 
 def branch_matches_config(branch, default_branch, cfg):
     """Include the default branch when requested, but always honor exclusions."""
+    if cfg.get("hotfix_first") and not HOTFIX_BRANCH.fullmatch(branch):
+        return False
     is_default = cfg.get("include_default_branch", False) and branch == default_branch
     included = is_default or re.search(cfg.get("branch_include_regex", ".*"), branch)
     excluded = re.search(cfg.get("branch_exclude_regex") or r"$^", branch)
@@ -247,17 +258,68 @@ def apply_files(full_repo, repo_name, base_branch, work_branch, cfg, dry_run):
     return changes
 
 
-def ensure_pr(full_repo, repo_name, base_branch, work_branch, cfg, dry_run):
+def backport_label_for_branch(branch, branches, cfg):
+    if not cfg.get("hotfix_first"):
+        return None
+    match = HOTFIX_BRANCH.fullmatch(branch)
+    if not match:
+        return None
+    target = match.group(1)
+    if target not in branches:
+        print(f"::warning::No release branch {target}; skipping automatic backport label for {branch}")
+        return None
+    return f"backport-to-{target}"
+
+
+def ensure_label(full_repo, label):
+    """Create the repository label if absent, preserving existing label metadata."""
+    endpoint = f"repos/{full_repo}/labels/{label}"
+    result = run(["gh", "api", endpoint], check=False)
+    if result.returncode == 0:
+        return
+    if "HTTP 404" not in result.stderr:
+        raise RuntimeError(f"Could not inspect label {label}: {result.stderr.strip()}")
+    result = run([
+        "gh", "label", "create", label, "--repo", full_repo, "--color", "0052CC",
+        "--description", "Backport merged PR to " + label.removeprefix("backport-to-"),
+    ], check=False)
+    if result.returncode != 0:
+        # Another campaign may have created the label after our inspection.
+        if run(["gh", "api", endpoint], check=False).returncode != 0:
+            raise RuntimeError(f"Could not create label {label}: {result.stderr.strip()}")
+
+
+def ensure_pr(full_repo, repo_name, base_branch, work_branch, cfg, dry_run,
+              backport_label=None, create_if_missing=True):
     context = template_context(cfg, full_repo, repo_name, base_branch)
-    prs = gh_json(["pr", "list", "--repo", full_repo, "--head", work_branch, "--state", "open", "--json", "number,url"]) or []
+    prs = gh_json([
+        "pr", "list", "--repo", full_repo, "--head", work_branch, "--base", base_branch,
+        "--state", "open", "--json", "number,url,labels",
+    ]) or []
     if prs:
-        print(f"    PR already open: {prs[0].get('url', prs[0]['number'])}")
+        pr = prs[0]
+        print(f"    PR already open: {pr.get('url', pr['number'])}")
+        if backport_label and backport_label not in {label["name"] for label in pr.get("labels", [])}:
+            if dry_run:
+                print(f"    would add label {backport_label} to existing PR")
+            else:
+                ensure_label(full_repo, backport_label)
+                gh_text(["pr", "edit", str(pr["number"]), "--repo", full_repo,
+                         "--add-label", backport_label])
+                print(f"    added label {backport_label} to existing PR")
+        return
+    if not create_if_missing:
         return
     if dry_run:
-        print("    would create PR")
+        print("    would create PR" + (f" with label {backport_label}" if backport_label else ""))
         return
-    url = gh_text(["pr", "create", "--repo", full_repo, "--base", base_branch, "--head", work_branch, "--title", render_text(cfg["pr_title"], context), "--body", render_text(cfg["pr_body"], context)])
-    print(f"    PR created: {url}")
+    args = ["pr", "create", "--repo", full_repo, "--base", base_branch, "--head", work_branch,
+            "--title", render_text(cfg["pr_title"], context), "--body", render_text(cfg["pr_body"], context)]
+    if backport_label:
+        ensure_label(full_repo, backport_label)
+        args.extend(["--label", backport_label])
+    url = gh_text(args)
+    print(f"    PR created: {url}" + (f" with label {backport_label}" if backport_label else ""))
 
 
 BRANCH_COUNTS = (
@@ -357,19 +419,26 @@ def main():
             work_branch = slug(f"{cfg['work_branch_prefix']}-{branch}")
             print(f"  {branch} -> {work_branch}")
 
+            backport_label = backport_label_for_branch(branch, branches, cfg)
+            work_branch_exists = branch_exists(full_repo, work_branch)
             if args.dry_run:
-                inspect_branch = work_branch if branch_exists(full_repo, work_branch) else branch
+                inspect_branch = work_branch if work_branch_exists else branch
             else:
-                if not branch_exists(full_repo, work_branch):
+                if not work_branch_exists:
                     create_branch(full_repo, work_branch, get_ref_sha(full_repo, branch))
                 inspect_branch = work_branch
 
             changes = apply_files(full_repo, repo, branch, inspect_branch, cfg, args.dry_run)
             if changes:
-                ensure_pr(full_repo, repo, branch, work_branch, cfg, args.dry_run)
+                ensure_pr(full_repo, repo, branch, work_branch, cfg, args.dry_run,
+                          backport_label=backport_label)
                 counts["changed"] += 1
             else:
                 print("    no changes required")
+                if backport_label and work_branch_exists:
+                    # Earlier runs may have created the rollout PR without its label.
+                    ensure_pr(full_repo, repo, branch, work_branch, cfg, args.dry_run,
+                              backport_label=backport_label, create_if_missing=False)
                 counts["unchanged"] += 1
             counts["processed"] += 1
 

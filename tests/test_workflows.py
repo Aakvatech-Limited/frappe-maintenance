@@ -177,17 +177,17 @@ class MigrationBranches(unittest.TestCase):
         with patch.object(module, 'tree_paths', return_value=paths):
             module.check_workflow_source(config)
 
-    def test_default_and_version_branches_only(self):
+    def test_version_independent_hotfix_branches_only(self):
         spec = importlib.util.spec_from_file_location('mass_pr', ROOT / 'scripts/mass_pr.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         config = module.load_config(ROOT / 'configs/migrate-reusable-workflows.json')
-        for branch in ['develop', 'version-15-hotfix', 'version-16-hotfix', 'version-16']:
+        for branch in ['version-15-hotfix', 'version-16-hotfix', 'version-17-hotfix']:
             self.assertTrue(module.branch_matches_config(branch, 'develop', config))
-        for branch in ['feature/example', 'automation/old', 'version-16-test']:
+        for branch in ['develop', 'version-16', 'feature/example', 'automation/old', 'version-16-test']:
             self.assertFalse(module.branch_matches_config(branch, 'develop', config))
-        config['branch_exclude_regex'] = '^develop$'
-        self.assertFalse(module.branch_matches_config('develop', 'develop', config))
+        config['branch_exclude_regex'] = '^version-15-hotfix$'
+        self.assertFalse(module.branch_matches_config('version-15-hotfix', 'develop', config))
         config['include_default_branch'] = False
         config['branch_exclude_regex'] = '$^'
         self.assertFalse(module.branch_matches_config('develop', 'develop', config))
