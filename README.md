@@ -19,23 +19,11 @@ The reusable [backport workflow](.github/workflows/backport-reusable.yml) contin
 
 ### Organization-wide reconciliation and historical exceptions (PR [#10](https://github.com/Aakvatech-Limited/frappe-maintenance/pull/10))
 
-The central [Backport Reconciliation workflow](.github/workflows/backport-reconciliation.yml) runs daily at **05:15 UTC** and supports manual `workflow_dispatch` audits. It scans merged source PRs carrying `backport-to-*` labels and evaluates each requested target branch independently. The audit:
+The central [Backport Reconciliation workflow](.github/workflows/backport-reconciliation.yml) now runs every **15 minutes**. It detects labels added after merge, routes cross-version release requests through the corresponding hotfix branch, and dispatches pending backports for repositories in `configs/central-ci-apps.json`. A linked merged PR is completion evidence; open or closed-unmerged candidates are not duplicated. The scheduled queue progresses oldest-first per target, with a one-hour retry cooldown and three attempts per unchanged target tip. The reusable backport workflow rechecks routing and candidates immediately before creating a reviewed PR, and labels generated hotfix PRs for the matching release.
 
-- Creates or updates an exception Issue in **this repository**, keyed by source repository, PR number and target branch.
-- Classifies a linked **merged** backport PR as `completed`, an open linked PR as `awaiting_merge`, and absent evidence as `unverified`.
-- Closes an existing exception Issue only when linked merged-PR evidence is found.
-- Exports the `backport-reconciliation.json` audit artifact.
-- Supports a specific `repository`, `days` lookback (1–730), and `dry_run`; manual invocations default to dry-run.
+**Setup:** configure `BACKPORT_MONITOR_TOKEN` (repository contents/pull-request read plus maintenance Issues write) and optionally `BACKPORT_RETRY_TOKEN` (registered-app Actions write and pull-request write). If the separate retry token is omitted, the monitor token must also have those permissions. Create the `backport-exception` Issue label. For a pilot, run with `repository=PropMS`, `days=90`, and `dry_run=true`; inspect the Actions summary and `backport-reconciliation.json`. The schedule retries after merge once credentials are configured. Manual `audit_all=true` retains organization-wide reporting without dispatching or repairing app labels.
 
-**Initial setup (required):**
-
-1. Create a fine-grained token with pull-request read access to the monitored organization repositories, and Issues read/write access to `frappe-maintenance`. Ensure its repository selection covers every intended repository and complete any required organization approval.
-2. In [frappe-maintenance → Settings → Secrets and variables → Actions](https://github.com/Aakvatech-Limited/frappe-maintenance/settings/secrets/actions), add the repository secret `BACKPORT_MONITOR_TOKEN`. Do not commit or paste the token into workflow files.
-3. Create the `backport-exception` Issue label in this repository.
-4. In [Actions](https://github.com/Aakvatech-Limited/frappe-maintenance/actions), manually run **Backport Reconciliation** with `repository=av_tools`, `days=90`, `dry_run=true`. Review the log and uploaded JSON before allowing writes.
-5. Repeat with `dry_run=false` for a pilot, then run without a repository filter to inspect organization coverage. Scheduled runs use the configured token and update Issues automatically.
-
-**Important limits:** This is a conservative exception register, not a full git-content equivalence verifier. A manually cherry-picked fix with no linked backport PR can remain `unverified`. Searches are bounded by update timestamps, configured history window, and pagination; very old backports may be omitted. Missing linked evidence does **not** itself establish that a cherry-pick conflict occurred. See [backport reconciliation details](docs/backport-reconciliation.md).
+This is not a full git-content equivalence audit: unlinked cherry-picks require human review, and very old untouched PRs may require a longer lookback. No auto-merge, promotion label propagation, direct release writes or conflict-marker commits occur. See [backport reconciliation details](docs/backport-reconciliation.md).
 
 ### Organization-wide EditorConfig and ESLint defaults (PR [#7](https://github.com/Aakvatech-Limited/frappe-maintenance/pull/7))
 
@@ -59,7 +47,7 @@ Apps in `configs/central-ci-apps.json` keep one file: `.github/workflows/aakvate
 | `workflow_run` of a `pull_request` run | label-failed-prs |
 | Manual run with task `compliance` or `modernize` | compliance, modernize |
 
-GitHub blocks `pull_request_target` on public repositories since 2 December 2026, so no workflow uses it. A merge starts backport and tag-and-promote through `push`; both find the merged PR from the merge commit through the API. A `backport-to-*` or `promote/*` label added after the merge starts `pr-label-signal.yml` (`pull_request`, read-only for forks), and its `workflow_run` starts them with write access. The signal runs from the PR's merge commit, so it works only for PRs merged after the app has `pr-label-signal.yml`; for older PRs run Backport manually with the PR number. Apps on central CI keep only `aakvatech-ci.yml`, so they have no signal: after adding a label to a merged PR, run Aakvatech CI manually with task `backport` and the PR number.
+GitHub blocks `pull_request_target` on public repositories since 2 December 2026, so no workflow uses it. A merge starts backport and tag-and-promote through `push`; both find the merged PR from the merge commit through the API. A `backport-to-*` or `promote/*` label added after the merge starts `pr-label-signal.yml` (`pull_request`, read-only for forks), and its `workflow_run` starts them with write access. The signal runs from the PR's merge commit, so it works only for PRs merged after the app has `pr-label-signal.yml`; for older PRs run Backport manually with the PR number. Apps on central CI keep only `aakvatech-ci.yml`, so they have no signal: the scheduled central reconciliation dispatches outstanding labeled PRs, or run Aakvatech CI manually with task `backport` and the PR number.
 
 To add or change a check or workflow, change `router.yml` or a reusable workflow in a PR, get a review and merge it to `main`. Apps use it on their next event; no app PR is needed.
 
@@ -69,7 +57,7 @@ Config files (`configs/app-config-files.json`) are not committed to apps. CI lin
 python3 scripts/app_config_links.py install --bench ~/frappe-bench
 ```
 
-To move an app once, add it to `configs/central-ci-apps.json`, merge, and run **Mass PR Across Organization** with `configs/onboard-central-ci.json`. The PR adds the trigger and deletes the old workflow and config files. The onboarding campaign requires exactly one app hooks file and a root `pyproject.toml`; legacy branches without modern packaging are skipped. The campaign removes the separate PR label signal as well, because central CI uses the manual backport task for labels added after merge.
+To move an app once, add it to `configs/central-ci-apps.json`, merge, and run **Mass PR Across Organization** with `configs/onboard-central-ci.json`. The PR adds the trigger and deletes the old workflow and config files. The onboarding campaign requires exactly one app hooks file and a root `pyproject.toml`; legacy branches without modern packaging are skipped. The campaign removes the separate PR label signal as well, because central CI uses the manual backport task (also dispatched by the scheduled reconciler) for labels added after merge.
 
 ## Shared workflows
 
