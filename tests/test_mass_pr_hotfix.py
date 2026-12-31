@@ -28,6 +28,13 @@ class HotfixPolicyTests(unittest.TestCase):
                 for branch in ("version-17", "main", "version-17-test", "feature/fix"):
                     self.assertFalse(mass_pr.branch_matches_config(branch, branch, cfg))
 
+    def test_central_onboarding_removes_signal_and_requires_modern_packaging(self):
+        cfg = mass_pr.load_config(ROOT / "configs/onboard-central-ci.json")
+        self.assertIn({"target": ".github/workflows/pr-label-signal.yml", "mode": "delete"}, cfg["files"])
+        for paths, expected in ((["propms/hooks.py"], False), (["propms/hooks.py", "pyproject.toml"], True)):
+            self.assertEqual(mass_pr.path_requirements_match(paths, cfg["required_paths"],
+                                                            cfg["required_paths_mode"])[0], expected)
+
     def test_hotfix_guard_and_explicit_exclusion(self):
         cfg = CFG | {"branch_include_regex": ".*", "branch_exclude_regex": "^version-13-hotfix$"}
         self.assertFalse(mass_pr.branch_matches_config("version-13-hotfix", "version-13-hotfix", cfg))

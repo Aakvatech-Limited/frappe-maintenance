@@ -1,6 +1,7 @@
 {
   "repositories": [
     "av_tools",
-    "mondulcoffee"
+    "mondulcoffee",
+    "PropMS"
   ]
 }

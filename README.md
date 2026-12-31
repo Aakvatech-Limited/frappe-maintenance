@@ -69,7 +69,7 @@ Config files (`configs/app-config-files.json`) are not committed to apps. CI lin
 python3 scripts/app_config_links.py install --bench ~/frappe-bench
 ```
 
-To move an app once, add it to `configs/central-ci-apps.json`, merge, and run **Mass PR Across Organization** with `configs/onboard-central-ci.json`. The PR adds the trigger and deletes the old workflow and config files.
+To move an app once, add it to `configs/central-ci-apps.json`, merge, and run **Mass PR Across Organization** with `configs/onboard-central-ci.json`. The PR adds the trigger and deletes the old workflow and config files. The onboarding campaign requires exactly one app hooks file and a root `pyproject.toml`; legacy branches without modern packaging are skipped. The campaign removes the separate PR label signal as well, because central CI uses the manual backport task for labels added after merge.
 
 ## Shared workflows
 

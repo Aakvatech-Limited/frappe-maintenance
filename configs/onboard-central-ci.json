@@ -6,7 +6,8 @@
   "include_default_branch": false,
   "branch_include_regex": "^version-\\d+-hotfix$",
   "required_paths": [
-    "*/hooks.py"
+    "*/hooks.py",
+    "pyproject.toml"
   ],
   "required_paths_mode": "exactly_one_each",
   "files": [
@@ -17,6 +18,10 @@
     },
     {
       "target": ".github/workflows/backport.yml",
+      "mode": "delete"
+    },
+    {
+      "target": ".github/workflows/pr-label-signal.yml",
       "mode": "delete"
     },
     {
