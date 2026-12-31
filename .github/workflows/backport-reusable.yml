@@ -21,6 +21,10 @@ jobs:
   backport:
     name: Backport PR
     runs-on: ubuntu-latest
+    # Serialize merge-triggered, manually dispatched and scheduled attempts.
+    concurrency:
+      group: backport-${{ github.repository }}
+      cancel-in-progress: false
 
     steps:
       # GitHub blocks pull_request_target on public repositories since 2 Dec 2026, so the PR comes from the API.
@@ -45,7 +49,6 @@ jobs:
             const labels = pr.labels.map(l => l.name);
             if (!pr.merged_at || !labels.some(l => l.startsWith('backport-to-'))) return core.info('PR #' + number + ' is not merged or has no backport-to-* label.');
             core.setOutput('number', String(number));
-            core.setOutput('auto_merge', String(labels.includes('backport-auto-merge')));
 
       - name: Checkout repository
         if: steps.source.outputs.number
@@ -54,14 +57,57 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Checkout frappe-maintenance
+        if: steps.source.outputs.number
+        uses: actions/checkout@v4
+        with:
+          repository: Aakvatech-Limited/frappe-maintenance
+          ref: ${{ inputs.maintenance-ref }}
+          path: .frappe-maintenance
+          persist-credentials: false
+
+      - name: Plan pending routed targets
+        id: plan
+        if: steps.source.outputs.number
+        env:
+          BACKPORT_MONITOR_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.source.outputs.number }}
+        run: |
+          python3 -I .frappe-maintenance/scripts/reconcile_backports.py --repo "$GITHUB_REPOSITORY" --plan-pr "$PR_NUMBER" > "$RUNNER_TEMP/backport-plan.json"
+          python3 -I - <<'PYTHON'
+          import json
+          import os
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "backport-plan.json")) as stream:
+              plan = json.load(stream)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("targets=" + " ".join(plan["targets"]), file=out)
+              print("followups=" + json.dumps(plan["followups"]), file=out)
+              print("repairs=" + json.dumps(plan["label_repairs"]), file=out)
+          print(json.dumps(plan, indent=2))
+          PYTHON
+
+      - name: Repair follow-up labels on existing hotfix PRs
+        if: steps.plan.outputs.repairs != '' && steps.plan.outputs.repairs != '[]'
+        uses: actions/github-script@v7
+        env:
+          REPAIRS: ${{ steps.plan.outputs.repairs }}
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            for (const repair of JSON.parse(process.env.REPAIRS)) {
+              await github.rest.issues.addLabels({owner, repo, issue_number: repair.number, labels: [repair.label]});
+            }
+
       - name: Create backport PR(s)
         id: backport_action
-        if: steps.source.outputs.number
+        if: steps.plan.outputs.targets != ''
         uses: korthout/backport-action@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           source_pr_number: ${{ steps.source.outputs.number }}
-          label_pattern: "^backport-to-(.+)$"
+          # Targets have already been routed and checked; do not re-read raw labels.
+          label_pattern: "^(?!)(.+)$"
+          target_branches: ${{ steps.plan.outputs.targets }}
           merge_commits: "skip"
           pull_title: "[Backport ${target_branch}] ${pull_title}"
           pull_description: |
@@ -72,14 +118,31 @@ jobs:
             ${pull_description}
           copy_requested_reviewers: true
           copy_assignees: true
-          copy_labels_pattern: "^(?!backport-to-)"
-          auto_merge_enabled: ${{ steps.source.outputs.auto_merge == 'true' }}
+          copy_labels_pattern: "^(?!backport-to-|promote/|backport-auto-merge$)"
+          auto_merge_enabled: false
+
+      - name: Label newly created hotfix PRs for release backport
+        if: ${{ !cancelled() && steps.backport_action.outputs.created_pull_numbers != '' }}
+        uses: actions/github-script@v7
+        env:
+          CREATED_PULL_NUMBERS: ${{ steps.backport_action.outputs.created_pull_numbers }}
+          FOLLOWUPS: ${{ steps.plan.outputs.followups }}
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const followups = JSON.parse(process.env.FOLLOWUPS);
+            for (const number of (process.env.CREATED_PULL_NUMBERS.match(/\d+/g) || []).map(Number)) {
+              const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: number});
+              const label = followups[pr.base.ref];
+              if (label) await github.rest.issues.addLabels({owner, repo, issue_number: number, labels: [label]});
+            }
 
       - name: Record target outcomes
-        if: ${{ always() && steps.source.outputs.number != '' }}
+        if: ${{ always() && steps.plan.outputs.targets != '' }}
         uses: actions/github-script@v7
         id: report
         env:
+          PLANNED_TARGETS: ${{ steps.plan.outputs.targets }}
           TARGET_RESULTS: ${{ steps.backport_action.outputs.was_successful_by_target }}
           CREATED_PULL_NUMBERS: ${{ steps.backport_action.outputs.created_pull_numbers }}
           ACTION_OUTCOME: ${{ steps.backport_action.outcome }}
@@ -89,10 +152,10 @@ jobs:
             const fs = require('fs');
             const { owner, repo } = context.repo;
             const { data: pr } = await github.rest.pulls.get({owner, repo, pull_number: Number(process.env.PR_NUMBER)});
-            const targets = [...new Set(pr.labels.map(l => l.name).filter(n => /^backport-to-.+$/.test(n)).map(n => n.substring(12)))];
+            const targets = process.env.PLANNED_TARGETS.split(/\s+/).filter(Boolean);
             const results = new Map();
-            for (const m of (process.env.TARGET_RESULTS || '').matchAll(/(backport-to-[^\s,;=]+)=(true|false)/g)) {
-              results.set(m[1].substring(12), m[2] === 'true');
+            for (const m of (process.env.TARGET_RESULTS || '').matchAll(/(?:backport-to-)?([^\s,;=]+)=(true|false)/g)) {
+              results.set(m[1], m[2] === 'true');
             }
             const numbers = [...new Set((process.env.CREATED_PULL_NUMBERS || '').match(/\d+/g) || [])].map(Number);
             const linked = {};
@@ -198,13 +261,15 @@ jobs:
             }
             core.info(JSON.stringify(payload));
 
-      - name: Checkout frappe-maintenance
+      # Refresh trusted maintenance scripts after the cherry-pick action.
+      - name: Checkout frappe-maintenance for check dispatch
         if: ${{ !cancelled() && steps.backport_action.outputs.created_pull_numbers != '' }}
         uses: actions/checkout@v4
         with:
           repository: Aakvatech-Limited/frappe-maintenance
           ref: ${{ inputs.maintenance-ref }}
           path: .frappe-maintenance
+          persist-credentials: false
 
       # PRs created with GITHUB_TOKEN start no workflows, so the required checks are started here.
       - name: Start required checks on backport PRs

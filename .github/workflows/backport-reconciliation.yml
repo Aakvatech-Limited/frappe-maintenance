@@ -13,12 +13,17 @@ on:
         required: false
         type: string
       dry_run:
-        description: Preview without creating/updating Issues
+        description: Preview without writes or dispatches
         required: false
         default: true
         type: boolean
+      audit_all:
+        description: Audit all org apps without retrying (instead of central registry)
+        required: false
+        default: false
+        type: boolean
   schedule:
-    - cron: '15 5 * * *'
+    - cron: '*/15 * * * *'
 
 permissions:
   contents: read
@@ -32,29 +37,26 @@ jobs:
   reconcile:
     name: Reconcile expected backports
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v4
-      - name: Require organization access token
-        env:
-          MONITOR_TOKEN: ${{ secrets.BACKPORT_MONITOR_TOKEN }}
-        run: |
-          if [ -z "$MONITOR_TOKEN" ]; then
-            echo "::error::Configure BACKPORT_MONITOR_TOKEN with org-repository read and frappe-maintenance Issues write access."
-            exit 1
-          fi
-      - name: Scan labeled merged PRs and reconcile exceptions
+        with:
+          persist-credentials: false
+      - name: Scan labeled merged PRs and retry outstanding targets
         env:
           BACKPORT_MONITOR_TOKEN: ${{ secrets.BACKPORT_MONITOR_TOKEN }}
+          BACKPORT_RETRY_TOKEN: ${{ secrets.BACKPORT_RETRY_TOKEN }}
           LOOKBACK_DAYS: ${{ inputs.days || '90' }}
           TARGET_REPOSITORY: ${{ inputs.repository || '' }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          AUDIT_ALL: ${{ github.event_name == 'workflow_dispatch' && inputs.audit_all || false }}
         run: |
           args=(--days "$LOOKBACK_DAYS")
           if [ -n "$TARGET_REPOSITORY" ]; then args+=(--repo "$TARGET_REPOSITORY"); fi
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
-          python3 scripts/reconcile_backports.py "${args[@]}"
-      - name: Publish audit report
+          if [ "$AUDIT_ALL" = "true" ]; then args+=(--audit-all); else args+=(--retry); fi
+          python3 -I scripts/reconcile_backports.py "${args[@]}"
+      - name: Publish reconciliation report
         if: always()
         uses: actions/upload-artifact@v4
         with:
