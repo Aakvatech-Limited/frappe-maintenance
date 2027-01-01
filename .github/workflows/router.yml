@@ -67,6 +67,17 @@ jobs:
     with:
       pr-number: ${{ inputs.pr-number }}
 
+  # Late labels (including labels on merged/closed PRs) are detected on the
+  # default branch. No pull_request_target policy or cross-repo PAT required.
+  reconcile-backports:
+    if: github.event_name == 'schedule'
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+      pull-requests: write
+    uses: Aakvatech-Limited/frappe-maintenance/.github/workflows/backport-local-reconciliation-reusable.yml@main
+
   tag-and-promote:
     if: github.event_name == 'push'
     permissions:
