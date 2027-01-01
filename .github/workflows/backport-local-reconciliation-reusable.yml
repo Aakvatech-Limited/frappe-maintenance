@@ -1,0 +1,39 @@
+name: Repository-local Backport Reconciliation
+
+on:
+  workflow_call:
+
+permissions:
+  actions: write
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  reconcile:
+    name: Scan late backport labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    concurrency:
+      group: backport-local-reconciliation-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted maintenance code only
+        uses: actions/checkout@v4
+        with:
+          repository: Aakvatech-Limited/frappe-maintenance
+          ref: main
+          persist-credentials: false
+      - name: Reconcile merged PR labels using the app token
+        env:
+          BACKPORT_MONITOR_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I scripts/reconcile_backports.py --repo "$GITHUB_REPOSITORY" --local-retry
+      - name: Publish reconciliation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-backport-reconciliation
+          path: backport-reconciliation.json
+          if-no-files-found: ignore
+          retention-days: 30

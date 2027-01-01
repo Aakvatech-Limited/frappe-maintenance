@@ -1,11 +1,19 @@
 # Backport reconciliation
 
-The central **Backport Reconciliation** workflow runs every 15 minutes (UTC).
-It scans merged PRs with `backport-to-*` labels in
-[`configs/central-ci-apps.json`](../configs/central-ci-apps.json), including labels
-added or re-added after the merge. It dispatches the app's existing **Aakvatech
-CI** workflow with `task=backport` and the source PR number. No app workflow
-template rollout or `pull_request_target` is needed.
+The centrally managed **Aakvatech CI** caller now includes a repository-local
+schedule every five minutes (UTC, GitHub may delay scheduled runs). It detects
+`backport-to-*` labels added or re-added on already merged PRs and dispatches
+the same repository's existing workflow with `task=backport` and the source PR
+number using its built-in `GITHUB_TOKEN`. This is automatic polling, not an
+instant label webhook. It works for historical merges as well as future PRs,
+without enabling the restricted public-repository `pull_request_target` event.
+
+The central **Backport Reconciliation** workflow still runs every 15 minutes.
+It maintains the exception register and reports on
+[`configs/central-ci-apps.json`](../configs/central-ci-apps.json). It dispatches
+legacy callers until the updated template is installed on their default branch;
+once installed, it reports `repository_local` and leaves dispatch and follow-up
+label repair to the app's local scanner, preventing competing writers.
 
 ## Routing
 
@@ -33,12 +41,19 @@ serializes backport attempts. Required checks still start on created PRs.
 
 ## Setup and pilot
 
+- Roll out the updated `templates/workflows/aakvatech-ci.yml` via
+  `configs/onboard-central-ci.json` (hotfix branches only, then release backports).
+  A schedule only runs if the caller is on the repository's default branch;
+  for PropMS this is `version-16-hotfix`. Keep Actions enabled and allow the
+  caller's requested Actions/Issues/Pull requests permissions. The local
+  scanner needs no additional repository secret.
 - `BACKPORT_MONITOR_TOKEN`: read access to registered apps' repository
   contents/branches and pull requests, plus Issues write access in
   frappe-maintenance for the durable exception register.
-- Optional `BACKPORT_RETRY_TOKEN`: write access to Actions (workflow dispatch)
-  and Pull requests (label repair) in registered apps. If omitted, the
-  monitor token must also have those permissions. Scope credentials to only
+- For legacy callers only, optional `BACKPORT_RETRY_TOKEN`: write access to
+  Actions (workflow dispatch) and Pull requests (label repair) in registered
+  apps. If omitted, the monitor token must also have those permissions.
+  Local-enabled callers do not need this token. Scope credentials to only
   the relevant repositories; never commit tokens.
 - Create the `backport-exception` issue label in frappe-maintenance.
 - Ensure the target app is registered and the source branch has the
@@ -55,12 +70,16 @@ serializes backport attempts. Required checks still start on created PRs.
 
 ## Retry and duplicate safeguards
 
-The scanner sorts by merge timestamp/PR number, selects the oldest unresolved
-PR per target, and dispatches at most one source PR per repository per scan.
-An open or closed-unmerged earlier backport blocks newer changes to that
-target; unrelated targets/repositories can progress. A source with multiple
-targets is dispatched only when all its missing targets are eligible.
-Manual and merge-triggered requests still run independently, with the same
+The scanner selects at most one eligible source PR per repository per scan
+(to avoid replacing pending jobs in the existing repo concurrency group).
+Fresh, never-attempted requests precede previously attempted sources, with
+merge timestamp/PR number as the tie break. Older open, closed-unmerged,
+orphaned, cooling-down or exhausted backports do **not** block other sources,
+even on the same destination. A source with multiple missing targets is
+dispatched only when its own targets are eligible. A true content dependency
+may still cause a cherry-pick conflict; it is reported and retried only
+according to the cooldown and attempt budget.
+Manual and merge-triggered requests run independently, with the same
 execution-time routing and duplicate checks.
 
 - A linked merged PR (including explicit historical manual recovery PRs)
@@ -69,7 +88,10 @@ execution-time routing and duplicate checks.
 - Candidate history is searched independently of the source lookback.
   Only explicit source attribution in the first body paragraph is used;
   copied nested descriptions are not mistaken for the original source.
-- An issue reservation is written **before** dispatch. The retry interval is
+- A reservation is written **before** dispatch: a central exception issue for
+  legacy callers, or an app-local bot-authored comment on the original PR for
+  local callers. The local scanner accepts only its bot's exact markers and
+  updates the existing comment for subsequent attempts. The retry interval is
   at least one hour, with at most three attempts per unchanged target tip;
   a changed target tip permits another budget. HTTP 204 is a successful
   dispatch, not proof of a merged backport.
@@ -84,3 +106,12 @@ The Actions summary and `backport-reconciliation.json` show routed targets,
 candidate PRs, evidence, retry decisions, actions and errors. The durable
 exception issues store attempt state. Only a linked merged PR (or a source
 already merged on that exact target) establishes automatic completion.
+
+### Rollout verification
+
+After merging the updated caller on the default hotfix branch, use a reviewed
+merged PR not yet backported as a pilot. Add its backport label, observe the
+next scheduled Aakvatech CI run and its local-backport-reconciliation artifact,
+then confirm a single linked PR or an explicit conflict report. Confirm a second
+independent request progresses while the first remains unresolved. Do not
+remove the original label until the backport merges or is intentionally cancelled.

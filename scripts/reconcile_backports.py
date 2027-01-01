@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Plan and retry explicitly labeled, reviewed backports without executing app code."""
 import argparse
+import base64
 import datetime as dt
 import json
 import os
@@ -23,6 +24,8 @@ LINK = re.compile(r"^(?:Backport of|Manual recovery of merged) #(\d+)\b", re.I |
 RETRY_LIMIT = 3
 COOLDOWN = dt.timedelta(hours=1)
 ROOT = Path(__file__).resolve().parents[1]
+LOCAL_CALLER_MARKER = "# Repository-local backport reconciliation"
+LOCAL_ATTEMPT_MARKER = "<!-- aakvatech-local-backport-attempt:"
 
 
 class GitHub:
@@ -263,32 +266,43 @@ def sync_issue(client, registry, item, issue, state, dry_run):
 
 
 def plan_retries(items, known, now):
-    """Oldest unresolved source per target, at most one dispatch per repository.
+    """Select one eligible source per repo per scan without target head-of-line blocking.
 
-    A dispatch uses the existing caller's PR-number task, so every unresolved
-    target of that source must be eligible; an open PR or rejected PR blocks
-    newer changes to that target, not other repositories.
+    Prioritize sources not previously attempted; otherwise keep merge order.
+    A source's own unverified targets share a dispatch, so all must be eligible.
+    Open, closed, conflicted, orphaned or cooling-down *other* sources never
+    block a newer source. The existing executor rechecks duplicate candidates.
     """
     ordered = sorted(items, key=lambda i: (i["merged_at"], i["source_pr"], i["branch"]))
-    first = {}
     groups = {}
     for item in ordered:
-        if item["status"] != "completed":
-            first.setdefault((item["repository"], item["branch"]), item["key"])
+        if item.get("local_managed"):
+            item["retry_status"] = "repository_local"
+            continue
         groups.setdefault((item["repository"], item["source_pr"]), []).append(item)
-    selected = []
-    repos = set()
-    for (repo, source), group in groups.items():
+
+    def previously_attempted(group):
+        # A changed target tip resets the budget, not scheduling priority.
+        for item in group:
+            issue = known.get(item["key"])
+            match = ATTEMPT.search((issue or {}).get("body") or "")
+            if match:
+                try:
+                    if json.loads(match[1]).get("attempts", 0) > 0:
+                        return True
+                except (AttributeError, TypeError, ValueError):
+                    pass
+        return False
+
+    selected, repos = [], set()
+    for (repo, source), group in sorted(groups.items(), key=lambda pair: previously_attempted(pair[1])):
         pending = [i for i in group if i["status"] == "unverified"]
         if not pending:
             continue
         eligible = True
         for item in pending:
             state = retry_state(known.get(item["key"]), item)
-            if first[(repo, item["branch"])] != item["key"]:
-                item["retry_status"] = "waiting_for_older_backport"
-                eligible = False
-            elif state["attempts"] >= RETRY_LIMIT:
+            if state["attempts"] >= RETRY_LIMIT:
                 item["retry_status"] = "retry_limit_reached"
                 eligible = False
             elif state["last_attempt"] and now - dt.datetime.fromisoformat(state["last_attempt"]) < COOLDOWN:
@@ -296,13 +310,101 @@ def plan_retries(items, known, now):
                 eligible = False
         if not eligible or repo in repos:
             for item in pending:
-                item.setdefault("retry_status", "waiting_for_other_target_or_repository")
+                item.setdefault("retry_status", "waiting_for_own_target" if not eligible
+                                else "next_scan")
             continue
         repos.add(repo)
         for item in pending:
             item["retry_status"] = "eligible"
         selected.append((repo, source, pending))
     return selected
+
+
+def has_local_reconciler(client, repo):
+    """Detect the managed caller on the repository's default branch."""
+    try:
+        data = client.get(f"/repos/{repo}/contents/.github/workflows/aakvatech-ci.yml")
+    except RuntimeError as exc:
+        if ": 404:" in str(exc):
+            return False
+        raise
+    if data.get("encoding") != "base64":
+        return False
+    content = base64.b64decode(data["content"]).decode("utf-8")
+    return LOCAL_CALLER_MARKER in content
+
+
+def local_attempts(client, repo, items):
+    """Read durable reservations from bot-authored source PR comments."""
+    pending = {i["key"] for i in items if i["status"] == "unverified"}
+    sources = {i["source_pr"] for i in items if i["key"] in pending}
+    known = {}
+    for source in sorted(sources):
+        for comment in client.pages(f"/repos/{repo}/issues/{source}/comments"):
+            if (comment.get("user") or {}).get("login") != "github-actions[bot]":
+                continue
+            body = comment.get("body") or ""
+            for key in pending:
+                if body.startswith(f"{LOCAL_ATTEMPT_MARKER}{key} -->") and ATTEMPT.search(body):
+                    if key not in known or comment["id"] > known[key]["id"]:
+                        known[key] = comment
+    return known
+
+
+def reconcile_local(client, repo, items, now, dry_run):
+    """One local dispatch per scan, using only the app's built-in GITHUB_TOKEN.
+
+    Reservations live on the original PR; no central PAT or local issue label
+    is required. The central scanner continues to maintain the exception log.
+    """
+    known, blocked = {}, set()
+    actions, errors = [], []
+    # A bad/missing attempt-history response must not block unrelated sources.
+    for source in sorted({i["source_pr"] for i in items if i["status"] == "unverified"}):
+        group = [i for i in items if i["source_pr"] == source]
+        try:
+            known.update(local_attempts(client, repo, group))
+        except Exception as exc:
+            blocked.add(source)
+            errors.append(f"{repo}#{source}: cannot read attempt history: {exc}")
+            for item in group:
+                item["retry_status"] = "attempt_history_unavailable"
+    repairs = {(repair["number"], repair["label"])
+               for item in items for repair in item["label_repairs"]}
+    for number, label in sorted(repairs):
+        actions.append(f"LABEL {repo}#{number} {label}")
+        if not dry_run:
+            try:
+                client.change("POST", f"/repos/{repo}/issues/{number}/labels", {"labels": [label]})
+            except Exception as exc:
+                errors.append(f"{repo}#{number}: {exc}")
+    for _, source, group in plan_retries([i for i in items if i["source_pr"] not in blocked], known, now):
+        if dry_run:
+            actions.append(f"WOULD DISPATCH {repo}#{source}")
+            continue
+        try:
+            for item in group:
+                prior = known.get(item["key"])
+                state = retry_state(prior, item)
+                state.update(attempts=state["attempts"] + 1, last_attempt=now.isoformat())
+                body = (f"{LOCAL_ATTEMPT_MARKER}{item['key']} -->\n"
+                        f"<!-- aakvatech-backport-retry: {json.dumps(state, sort_keys=True)} -->\n"
+                        f"Automatic backport to `{item['branch']}`: dispatch reserved "
+                        f"(attempt {state['attempts']}/{RETRY_LIMIT} for this target tip).")
+                if prior:
+                    client.change("PATCH", f"/repos/{repo}/issues/comments/{prior['id']}", {"body": body})
+                else:
+                    client.change("POST", f"/repos/{repo}/issues/{source}/comments", {"body": body})
+                item["retry_status"] = "dispatch_reserved"
+            client.change("POST", f"/repos/{repo}/actions/workflows/aakvatech-ci.yml/dispatches",
+                          {"ref": group[0]["source_branch"],
+                           "inputs": {"task": "backport", "pr-number": str(source)}})
+            actions.append(f"DISPATCH {repo}#{source}")
+            for item in group:
+                item["retry_status"] = "dispatched"
+        except Exception as exc:
+            errors.append(f"{repo}#{source}: {exc}")
+    return actions, errors
 
 
 def reconcile(client, writer, registry, items, now, dry_run, retry):
@@ -313,7 +415,7 @@ def reconcile(client, writer, registry, items, now, dry_run, retry):
     # Label existing linked hotfix PRs before dispatch. Closed, unmerged
     # candidates are never re-opened or relabeled.
     repairs = {(i["repository"], repair["number"], repair["label"])
-               for i in items for repair in i["label_repairs"]} if retry else set()
+               for i in items if not i.get("local_managed") for repair in i["label_repairs"]} if retry else set()
     for repo, number, label in sorted(repairs):
         actions.append(f"LABEL {repo}#{number} {label}")
         if not dry_run:
@@ -366,6 +468,7 @@ def main():
     ap.add_argument("--repo", help="Limit to one repository (name or owner/name)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--retry", action="store_true", help="Dispatch eligible outstanding backports")
+    ap.add_argument("--local-retry", action="store_true", help="Same-repo scheduled retry using GITHUB_TOKEN")
     ap.add_argument("--audit-all", action="store_true", help="Audit all org repositories; never retry")
     ap.add_argument("--max-repos", type=int, default=150)
     ap.add_argument("--plan-pr", type=int, help="Read-only execution-time plan for one merged PR")
@@ -379,7 +482,7 @@ def main():
     now = dt.datetime.now(dt.timezone.utc)
     cutoff = (now - dt.timedelta(days=args.days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     if args.plan_pr:
-        if not args.repo or args.retry or args.audit_all:
+        if not args.repo or args.retry or args.audit_all or args.local_retry:
             ap.error("--plan-pr requires --repo and is read-only")
         repo = args.repo
         pr = client.get(f"/repos/{repo}/pulls/{args.plan_pr}")
@@ -390,6 +493,9 @@ def main():
                 "label_repairs": [r for i in items for r in i["label_repairs"]], "items": items}
         print(json.dumps(plan))
         return
+    if args.local_retry and (args.retry or args.audit_all
+                             or not args.repo or args.repo != os.environ.get("GITHUB_REPOSITORY")):
+        ap.error("--local-retry requires --repo matching GITHUB_REPOSITORY and no other retry mode")
     if args.audit_all and args.retry:
         ap.error("--audit-all is audit only; retry is limited to the central CI registry")
     registered = {f"{args.org}/{name}" for name in
@@ -410,13 +516,27 @@ def main():
     all_items, errors = [], []
     for repo in active:
         try:
-            all_items.extend(audit_repo(client, repo, cutoff, now.isoformat(), set()))
+            items = audit_repo(client, repo, cutoff, now.isoformat(), set())
+            all_items.extend(items)
+            if args.retry:
+                # Fail closed on detection errors to avoid racing the local scanner.
+                try:
+                    local_managed = has_local_reconciler(client, repo)
+                except Exception as exc:
+                    local_managed = True
+                    errors.append(f"{repo}: cannot determine local trigger: {exc}")
+                if local_managed:
+                    for item in items:
+                        item["local_managed"] = True
         except Exception as exc:
             errors.append(repo + ": " + str(exc))
             print("ERROR", errors[-1], file=sys.stderr, flush=True)
     writer = GitHub(os.environ.get("BACKPORT_RETRY_TOKEN") or token)
-    actions, write_errors = reconcile(client, writer, args.registry, all_items, now,
-                                      args.dry_run, args.retry)
+    if args.local_retry:
+        actions, write_errors = reconcile_local(client, args.repo, all_items, now, args.dry_run)
+    else:
+        actions, write_errors = reconcile(client, writer, args.registry, all_items, now,
+                                          args.dry_run, args.retry)
     errors.extend(write_errors)
     result = {"scanned_repositories": len(active), "expected_targets": len(all_items),
               "unresolved": sum(x["status"] != "completed" for x in all_items),
